@@ -11,8 +11,13 @@ type EmailMessage = {
 }
 
 const BASE_URL = 'https://api.mail.tm';
-const POLL_INTERVAL_MS = 2000;
+const POLL_INTERVAL_MS = 5000;
 const DEFAULT_TIMEOUT_MS = 30000;
+
+// mail.tm allows about 10 requests per minute per IP. Extra requests get a
+// 429 response with an EMPTY body, so we wait and retry instead of parsing it.
+const RATE_LIMIT_RETRY_MS = 5000;
+const MAX_RATE_LIMIT_RETRIES = 6;
 
 export class EmailUtils {
 
@@ -47,8 +52,7 @@ export class EmailUtils {
     }
 
     private async getAvailableDomain(): Promise<string> {
-        const res = await fetch(`${BASE_URL}/domains`);
-        const data = await res.json();
+        const data = await this.request<any>('/domains');
         return data['hydra:member'][0].domain;
     }
 
@@ -61,24 +65,19 @@ export class EmailUtils {
     }
 
     private async createAccount(address: string, password: string): Promise<{ id: string }> {
-        const res = await fetch(`${BASE_URL}/accounts`, {
+        return this.request<{ id: string }>('/accounts', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ address, password }),
         });
-        if (!res.ok) {
-            throw new Error(`Failed to create inbox: ${res.status} ${await res.text()}`);
-        }
-        return res.json();
     }
 
     private async requestAuthToken(address: string, password: string): Promise<string> {
-        const res = await fetch(`${BASE_URL}/token`, {
+        const data = await this.request<{ token: string }>('/token', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ address, password }),
         });
-        const data = await res.json();
         return data.token;
     }
 
@@ -89,25 +88,37 @@ export class EmailUtils {
     }
 
     private async getLatestMessageId(token: string): Promise<string | undefined> {
-        const res = await fetch(`${BASE_URL}/messages`, {
+        const data = await this.request<any>('/messages', {
             headers: { Authorization: `Bearer ${token}` },
         });
-        const data = await res.json();
         const messages = data['hydra:member'];
         return messages?.[0]?.id;
     }
 
     private async fetchMessage(messageId: string, token: string): Promise<EmailMessage> {
-        const res = await fetch(`${BASE_URL}/messages/${messageId}`, {
+        const full = await this.request<any>(`/messages/${messageId}`, {
             headers: { Authorization: `Bearer ${token}` },
         });
-        const full = await res.json();
         return {
             id: full.id,
             subject: full.subject,
             body: full.html?.[0] ?? full.text,
             text: full.text,
         };
+    }
+
+    // Calls the mail.tm API and returns the parsed JSON response.
+    // Retries when rate limited (429) and fails with a readable error otherwise.
+    private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+        let res = await fetch(`${BASE_URL}${path}`, init);
+        for (let retry = 1; res.status === 429 && retry <= MAX_RATE_LIMIT_RETRIES; retry++) {
+            await this.sleep(RATE_LIMIT_RETRY_MS);
+            res = await fetch(`${BASE_URL}${path}`, init);
+        }
+        if (!res.ok) {
+            throw new Error(`mail.tm ${init.method ?? 'GET'} ${path} failed: ${res.status} ${await res.text()}`);
+        }
+        return res.json();
     }
 
     private sleep(ms: number): Promise<void> {
