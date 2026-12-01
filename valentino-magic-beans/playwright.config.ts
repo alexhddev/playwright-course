@@ -26,14 +26,24 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      use: { 
+      // Sign up creates the credentials, so it must not run with a stored session
+      testIgnore: 'auth-flow.spec.ts',
+      use: {
         ...devices['Desktop Chrome'],
         storageState: 'playwright/.auth/user.json'
        },
+      dependencies: ['auth-setup'],
     },
     {
       name: 'auth-setup',
-      testMatch: 'auth.setup.ts'
+      testMatch: 'auth.setup.ts',
+      dependencies: ['signup'],
+    },
+    {
+      // Runs unauthenticated; skips itself once playwright/.auth/loginData.json exists
+      name: 'signup',
+      testMatch: 'auth-flow.spec.ts',
+      use: { ...devices['Desktop Chrome'] },
     }
 
     // {
